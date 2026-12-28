@@ -1,0 +1,125 @@
+# Runs the whole of MockTrade in containers (an alternative to `npm run dev`).
+#
+#   npm run setup -- --no-install     # creates .env (keys) if you have not already
+#   docker compose up --build
+#   open http://localhost:8080
+#
+# Every container shares the network namespace of the "network" container, so the same
+# http://localhost:PORT URLs work from your browser AND between services, just like `npm run dev`
+# and like Code Engine's public URLs. Stop one service to see dynamic deregistration:
+#   docker compose stop s5-analytics      (then: docker compose start s5-analytics)
+
+name: mocktrade
+
+x-service: &service
+  network_mode: service:network
+  restart: unless-stopped
+  env_file: .env
+  depends_on: [network]
+
+# .env holds every secret, so each container blanks them all and then gets back only the ones it needs.
+x-no-secrets: &no-secrets
+  SERVICE_KEY: ""
+  JWT_PRIVATE_KEY: ""
+  ALPHA_VANTAGE_API_KEY: ""
+  DATABASE_URL_S1: ""
+  DATABASE_URL_S4: ""
+
+services:
+  network:
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    ports:
+      # 127.0.0.1: reachable from this machine only, not from the rest of the network
+      - "127.0.0.1:4000-4001:4000-4001"   # primary and backup registry
+      - "127.0.0.1:4101-4105:4101-4105"   # S1-S5
+      - "127.0.0.1:8080:8080"             # web app
+
+  postgres:
+    image: postgres:16-alpine
+    network_mode: service:network
+    depends_on: [network]
+    command: ["postgres", "-p", "5433"]
+    environment:
+      POSTGRES_PASSWORD: postgres
+      PGPORT: "5433"
+    volumes:
+      - ./deploy/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - pgdata:/var/lib/postgresql/data
+
+  registry-primary:
+    <<: *service
+    build: { context: ., dockerfile: registry/Dockerfile }
+    environment:
+      <<: *no-secrets
+      PORT: "4000"
+      REGISTRY_ROLE: primary
+      SERVICE_KEY: "${SERVICE_KEY}"
+
+  registry-backup:
+    <<: *service
+    build: { context: ., dockerfile: registry/Dockerfile }
+    environment:
+      <<: *no-secrets
+      PORT: "4001"
+      REGISTRY_ROLE: backup
+      SERVICE_KEY: "${SERVICE_KEY}"
+
+  s1-account:
+    <<: *service
+    build: { context: ., dockerfile: s1-account/Dockerfile }
+    environment:
+      <<: *no-secrets
+      PORT: "4101"
+      PUBLIC_URL: "http://localhost:4101"
+      SERVICE_KEY: "${SERVICE_KEY}"
+      JWT_PRIVATE_KEY: "${JWT_PRIVATE_KEY}"
+      DATABASE_URL: "${DATABASE_URL_S1}"
+
+  s2-stock:
+    <<: *service
+    build: { context: ., dockerfile: s2-stock/Dockerfile }
+    environment:
+      <<: *no-secrets
+      PORT: "4102"
+      PUBLIC_URL: "http://localhost:4102"
+      SERVICE_KEY: "${SERVICE_KEY}"
+      ALPHA_VANTAGE_API_KEY: "${ALPHA_VANTAGE_API_KEY}"
+
+  s3-trading:
+    <<: *service
+    build: { context: ., dockerfile: s3-trading/Dockerfile }
+    environment:
+      <<: *no-secrets
+      PORT: "4103"
+      PUBLIC_URL: "http://localhost:4103"
+      SERVICE_KEY: "${SERVICE_KEY}"
+
+  s4-portfolio:
+    <<: *service
+    build: { context: ., dockerfile: s4-portfolio/Dockerfile }
+    environment:
+      <<: *no-secrets
+      PORT: "4104"
+      PUBLIC_URL: "http://localhost:4104"
+      SERVICE_KEY: "${SERVICE_KEY}"
+      DATABASE_URL: "${DATABASE_URL_S4}"
+
+  s5-analytics:
+    <<: *service
+    build: { context: ., dockerfile: s5-analytics/Dockerfile }
+    environment:
+      <<: *no-secrets
+      PORT: "4105"
+      PUBLIC_URL: "http://localhost:4105"
+      SERVICE_KEY: "${SERVICE_KEY}"
+
+  consumer-ui:
+    <<: *service
+    build: { context: ., dockerfile: consumer-ui/Dockerfile }
+    environment:
+      <<: *no-secrets
+      PORT: "8080"
+
+volumes:
+  pgdata:
